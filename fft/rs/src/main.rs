@@ -1,4 +1,4 @@
-use fft::{fft, Complex};
+use fft::{Complex, fft};
 use std::f64::consts::PI;
 
 fn round(n: f64) -> f64 {

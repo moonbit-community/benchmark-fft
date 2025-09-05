@@ -1,3 +1,4 @@
+use smallvec::SmallVec;
 use std::f64::consts::PI;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -63,13 +64,8 @@ pub fn fft(arr: &mut [Complex]) {
             return;
         }
 
-        let mut a0 = Vec::with_capacity(n / 2);
-        let mut a1 = Vec::with_capacity(n / 2);
-
-        for i in 0..n / 2 {
-            a0.push(arr[2 * i]);
-            a1.push(arr[2 * i + 1]);
-        }
+        let mut a0: SmallVec<[Complex; 16]> = arr.iter().step_by(2).copied().collect();
+        let mut a1: SmallVec<[Complex; 16]> = arr.iter().skip(1).step_by(2).copied().collect();
 
         _fft(&mut a0);
         _fft(&mut a1);
