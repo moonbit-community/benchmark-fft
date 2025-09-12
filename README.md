@@ -19,6 +19,7 @@ This project has been tested on the following environments:
 - MoonBit v0.6.25
 - Swift 6.0
 - go 1.22
+- .net10.0
 
 ## Quick Start
 
