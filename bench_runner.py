@@ -163,6 +163,30 @@ def verify_pair(mbt: Program, rust: Program, input_value: int, out_dir: Path, ve
     else:
         verify_once()
         return None
+    
+def get_dotnet_rid():
+    """Determines the .NET Runtime Identifier (RID) for the current platform."""
+    import platform
+    
+    system = sys.platform
+    machine = platform.machine().lower()
+
+    if system == "win32":
+        arch = "arm64" if "arm" in machine else "x64"
+        return f"win-{arch}"
+    elif system == "linux":
+        if "aarch64" in machine or "arm64" in machine:
+            arch = "arm64"
+        elif "x86_64" in machine:
+            arch = "x64"
+        else:
+            raise Exception(f"Unsupported Linux architecture: {machine}")
+        return f"linux-{arch}"
+    elif system == "darwin":  # macOS
+        arch = "arm64" if "arm" in machine else "x64"
+        return f"osx-{arch}"
+    else:
+        raise Exception(f"Unsupported operating system: {sys.platform}")
 
 def main():
     parser = argparse.ArgumentParser()
@@ -201,8 +225,20 @@ def main():
         build_cmd=["go", "build", "-o", "bin/main", "."],
         exe_path=Path("bin") / "main",
     )
+    csharp = Program(
+        name="csharp",
+        workdir=repo_root / "fft" / "csharp",
+        build_cmd=["dotnet", "build", "-c", "Release", "-f", "net10.0"],
+        exe_path=Path("bin") / "Release" / "net10.0" / "main",
+    )
+    csharpAOT = Program(
+        name="csharpAOT",
+        workdir=repo_root / "fft" / "csharp",
+        build_cmd=["dotnet", "publish", "-c", "Release", "-r", get_dotnet_rid(), "-f", "net10.0", "/p:PublishAot=true"],
+        exe_path=Path("bin") / "Release" / "net10.0" / get_dotnet_rid() / "publish" / "main",
+    )
 
-    programs = [rust, mbt, swift, go]  # build & run order
+    programs = [rust, mbt, swift, go, csharp, csharpAOT]  # build & run order
 
     # Build
     if not args.no_build:
