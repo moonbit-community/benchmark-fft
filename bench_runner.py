@@ -201,8 +201,14 @@ def main():
         build_cmd=["go", "build", "-o", "bin/main", "."],
         exe_path=Path("bin") / "main",
     )
+    zig = Program(
+        name="zig",
+        workdir=repo_root / "fft" / "zig",
+        build_cmd=["zig", "build", "-Doptimize=ReleaseFast"],
+        exe_path=Path("zig-out") / "bin" / "main",
+    )
 
-    programs = [rust, mbt, swift, go]  # build & run order
+    programs = [rust, mbt, swift, go, zig]  # build & run order
 
     # Build
     if not args.no_build:
