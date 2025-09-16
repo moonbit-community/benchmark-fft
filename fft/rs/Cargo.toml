@@ -12,3 +12,7 @@ path = "src/lib.rs"
 [[bin]]
 name = "main"
 path = "src/main.rs" 
+
+[profile.release]
+debug = 1
+lto = "fat"

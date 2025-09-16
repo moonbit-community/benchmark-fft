@@ -20,7 +20,8 @@ func generateInputs(len: Int) -> [Complex] {
 
 let args = CommandLine.arguments
 guard args.count > 1, let size = Int(args[1]) else {
-  fputs("usage: \(args.first ?? "prog") <size>\n", stderr)
+  let message = "usage: \(args.first ?? "prog") <size>\n"
+  FileHandle.standardError.write(Data(message.utf8))
   exit(1)
 }
 let len = 1 << size
