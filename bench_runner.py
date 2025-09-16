@@ -60,17 +60,26 @@ class BenchResult:
             "average": stats.mean(self.times_ms),
         }
 
-def run_cmd(cmd: List[str], cwd: Optional[Path] = None, verbose: bool = False) -> subprocess.CompletedProcess:
+def run_cmd(cmd: List[str], cwd: Optional[Path] = None, verbose: bool = False, env: Optional[dict] = None) -> subprocess.CompletedProcess:
     workdir = str(cwd) if cwd else None
     if verbose:
         prefix = f"[CMD in {workdir}] " if workdir else "[CMD] "
         print(prefix + " ".join(map(str, cmd)), file=sys.stderr)
     return subprocess.run(
-        cmd, cwd=workdir, capture_output=True, text=True, check=False
+        cmd, cwd=workdir, capture_output=True, text=True, check=False, env=env
     )
 
 def ensure_built(program: Program, verbose: bool) -> None:
-    proc = run_cmd(program.build_cmd, cwd=program.workdir, verbose=verbose)
+    # Add RUSTFLAGS for native CPU optimization if building Rust
+    env = None
+    if program.name == "rust":
+        import os
+        env = os.environ.copy()
+        # Add fast math optimizations similar to -ffast-math (corrected LLVM args format)
+        # -C llvm-args=-unroll-runtime -C llvm-args=-unroll-threshold=1000 enables loop unrolling
+        env["RUSTFLAGS"] = "-C target-cpu=native -C llvm-args=--ffast-math -C opt-level=3 -C llvm-args=-unroll-runtime -C llvm-args=-unroll-threshold=1000"
+    
+    proc = run_cmd(program.build_cmd, cwd=program.workdir, verbose=verbose, env=env)
     if proc.returncode != 0:
         print(f"[ERROR] Build failed for {program.name}.", file=sys.stderr)
         print("Command:", " ".join(program.build_cmd), file=sys.stderr)
@@ -201,8 +210,14 @@ def main():
         build_cmd=["go", "build", "-o", "bin/main", "."],
         exe_path=Path("bin") / "main",
     )
+    cpp = Program(
+        name="cpp",
+        workdir=repo_root / "fft" / "cpp",
+        build_cmd=["sh", "-c", "cmake --preset=vcpkg && cmake --build --preset=vcpkg"],
+        exe_path=Path("build") / "bin" / "main",
+    )
 
-    programs = [rust, mbt, swift, go]  # build & run order
+    programs = [rust, mbt, swift, go, cpp]  # build & run order
 
     # Build
     if not args.no_build:
