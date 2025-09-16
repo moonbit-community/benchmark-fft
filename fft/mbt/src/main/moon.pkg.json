@@ -8,10 +8,7 @@
   ],
   "link": {
     "native": {
-      "flags": [
-        "-cc",
-        "gcc -O2 -fwrapv"
-      ]
+      "flags": [ "-cc", "clang -Ofast -march=native -flto=fat" ]
     }
   }
 }

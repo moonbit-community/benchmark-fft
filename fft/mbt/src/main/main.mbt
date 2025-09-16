@@ -33,6 +33,6 @@ fn generate_inputs(len : Int) -> Array[Complex] {
     let theta = i.to_double() / len.to_double() * @math.PI
     let re = 1.0 * @math.cos(10.0 * theta) + 0.5 * @math.cos(25.0 * theta)
     let im = 1.0 * @math.sin(10.0 * theta) + 0.5 * @math.sin(25.0 * theta)
-    Complex::{ real: round(re), imag: round(im) }
+    Complex::{ real: re, imag: im }  // Removed round() calls
   })
 }

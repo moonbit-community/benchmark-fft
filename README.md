@@ -15,6 +15,7 @@ A multi-language FFT (Fast Fourier Transform) performance benchmark comparing Ru
 
 This project has been tested on the following environments:
 - Python 3.13.7
+- uv 0.7.6
 - Rust 1.89.0
 - MoonBit v0.6.25
 - Swift 6.0

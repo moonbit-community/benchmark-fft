@@ -24,6 +24,7 @@ Options:
 """
 
 import argparse
+import os
 import re
 import statistics as stats
 import subprocess
@@ -60,17 +61,36 @@ class BenchResult:
             "average": stats.mean(self.times_ms),
         }
 
-def run_cmd(cmd: List[str], cwd: Optional[Path] = None, verbose: bool = False) -> subprocess.CompletedProcess:
+def run_cmd(
+    cmd: List[str],
+    cwd: Optional[Path] = None,
+    verbose: bool = False,
+    env: Optional[dict] = None,
+) -> subprocess.CompletedProcess:
     workdir = str(cwd) if cwd else None
     if verbose:
         prefix = f"[CMD in {workdir}] " if workdir else "[CMD] "
         print(prefix + " ".join(map(str, cmd)), file=sys.stderr)
+        if env is not None and "RUSTFLAGS" in env:
+            print(f"[ENV] RUSTFLAGS={env['RUSTFLAGS']}", file=sys.stderr)
     return subprocess.run(
-        cmd, cwd=workdir, capture_output=True, text=True, check=False
+        cmd, cwd=workdir, capture_output=True, text=True, check=False, env=env
     )
 
 def ensure_built(program: Program, verbose: bool) -> None:
-    proc = run_cmd(program.build_cmd, cwd=program.workdir, verbose=verbose)
+    # Skip building if no build commands are specified
+    if not program.build_cmd:
+        return
+        
+    env_vars = None
+    if program.name == "rust":
+        env_vars = os.environ.copy()
+        existing = env_vars.get("RUSTFLAGS", "")
+        add = "-C target-cpu=native"
+        if add not in existing:
+            env_vars["RUSTFLAGS"] = (existing + " " + add).strip()
+
+    proc = run_cmd(program.build_cmd, cwd=program.workdir, verbose=verbose, env=env_vars)
     if proc.returncode != 0:
         print(f"[ERROR] Build failed for {program.name}.", file=sys.stderr)
         print("Command:", " ".join(program.build_cmd), file=sys.stderr)
@@ -85,7 +105,10 @@ def parse_time_ms(output: str) -> Optional[float]:
     return float(matches[-1])
 
 def run_once(program: Program, input_value: int, verbose: bool, extra_arg: Optional[str] = None) -> float:
-    cmd = [str(program.exe_path), str(input_value)]
+    if program.name == "python":
+        cmd = [str(program.exe_path), str(program.workdir / "main.py"), str(input_value)]
+    else:
+        cmd = [str(program.exe_path), str(input_value)]
     if extra_arg is not None:
         cmd.append(extra_arg)
     proc = run_cmd(cmd, cwd=program.workdir, verbose=verbose)
@@ -192,7 +215,7 @@ def main():
     swift = Program(
         name="swift",
         workdir=repo_root / "fft" / "swift",
-        build_cmd=["swift", "build", "-c", "release"],
+        build_cmd=["swift", "build", "-c", "release", "-Xswiftc", "-O", "-Xswiftc", "-whole-module-optimization"],
         exe_path=Path(".build") / "release" / "main",
     )
     go = Program(
@@ -201,8 +224,19 @@ def main():
         build_cmd=["go", "build", "-o", "bin/main", "."],
         exe_path=Path("bin") / "main",
     )
+    python = Program(
+        name="python",
+        workdir=repo_root / "fft" / "python",
+        build_cmd=["uv", "sync", "--frozen"],
+        exe_path=repo_root / ".venv" / "bin" / "python",
+    )
 
-    programs = [rust, mbt, swift, go]  # build & run order
+    # Build & run order; on Linux, skip Swift with a warning
+    if sys.platform.startswith("linux"):
+        #print("[WARN] Linux detected: skipping Swift benchmarks.", file=sys.stderr)
+        programs = [rust, mbt, swift, go, python]
+    else:
+        programs = [rust, mbt, swift, go, python]
 
     # Build
     if not args.no_build:

@@ -3,37 +3,55 @@ package fft
 import "math"
 
 func FFT(arr []Complex) {
-	fft(arr)
+	fftIterative(arr)
 	factor := 1.0 / math.Sqrt(float64(len(arr)))
-	for i := range len(arr) {
+	for i := range arr {
 		arr[i] = arr[i].MulScalar(factor)
 	}
 }
 
-func fft(arr []Complex) {
+func fftIterative(arr []Complex) {
 	n := len(arr)
-	if n == 1 {
+	
+	// Bit-reversal permutation
+	bitReverse(arr)
+	
+	// Iterative FFT
+	for len := 2; len <= n; len *= 2 {
+		halfLen := len / 2
+		ang := -2 * math.Pi / float64(len)
+		wn := Complex{math.Cos(ang), math.Sin(ang)}
+		
+		for i := 0; i < n; i += len {
+			w := Complex{1, 0}
+			for j := 0; j < halfLen; j++ {
+				p := arr[i+j]
+				q := w.Mul(arr[i+j+halfLen])
+				arr[i+j] = p.Add(q)
+				arr[i+j+halfLen] = p.Sub(q)
+				w = w.Mul(wn)
+			}
+		}
+	}
+}
+
+func bitReverse(arr []Complex) {
+	n := len(arr)
+	if n <= 1 {
 		return
 	}
-
-	a0 := make([]Complex, 0, n/2)
-	a1 := make([]Complex, 0, n/2)
-	for i := range n / 2 {
-		a0 = append(a0, arr[2*i])
-		a1 = append(a1, arr[2*i+1])
-	}
-
-	fft(a0)
-	fft(a1)
-
-	ang := -2 * math.Pi / float64(n)
-	w := Complex{1, 0}
-	wn := Complex{math.Cos(ang), math.Sin(ang)}
-	for i := range n / 2 {
-		p := a0[i]
-		q := w.Mul(a1[i])
-		arr[i] = p.Add(q)
-		arr[i+n/2] = p.Sub(q)
-		w = w.Mul(wn)
+	
+	// Use the efficient algorithm from Moonbit/Rust
+	j := 0
+	for i := 1; i < n; i++ {
+		bit := n >> 1
+		for j >= bit {
+			j -= bit
+			bit >>= 1
+		}
+		j += bit
+		if i < j {
+			arr[i], arr[j] = arr[j], arr[i]
+		}
 	}
 }
