@@ -14,39 +14,42 @@ A multi-language FFT (Fast Fourier Transform) performance benchmark comparing Ru
 ## Requirements
 
 This project has been tested on the following environments:
-- Python 3.13.7
+- MoonBit (for running `bench_runner.mbtx` and building the MoonBit benchmark)
 - Rust 1.89.0
-- MoonBit v0.6.25
 - Swift 6.0
-- go 1.22
+- Go 1.22
+- Python 3 + `matplotlib` (optional, for generating `bench_avg.png` via `bench_plot.py`)
 
 ## Quick Start
 
 ```bash
 # Basic benchmark (build + test)
-python3 bench_runner.py
+moon run bench_runner.mbtx
 
 # Skip building (if already built)
-python3 bench_runner.py --no-build
+moon run bench_runner.mbtx -- --no-build
 
 # Custom parameters
-python3 bench_runner.py --runs 20 --inputs 16 18 20 24
+moon run bench_runner.mbtx -- --runs 20 --inputs 16 18 20 24
 
 # Enable verification
-python3 bench_runner.py --verify --verbose
+moon run bench_runner.mbtx -- --verify --verbose
 ```
 
 ## Examples
 
 ```bash
 # Quick test (skip build, 5 runs)
-python3 bench_runner.py --no-build --runs 5
+moon run bench_runner.mbtx -- --no-build --runs 5
 
 # Detailed test (build all, 20 runs, enable verification)
-python3 bench_runner.py --runs 20 --verify --verbose
+moon run bench_runner.mbtx -- --runs 20 --verify --verbose
 
 # Custom input sizes
-python3 bench_runner.py --inputs 16 18 20 22 24 --runs 15
+moon run bench_runner.mbtx -- --inputs 16 18 20 22 24 --runs 15
+
+# Skip chart generation
+moon run bench_runner.mbtx -- --no-plot
 ```
 
 ## Output

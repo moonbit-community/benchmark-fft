@@ -56,3 +56,43 @@ def save_average_line_chart(results, filename="bench_avg.png"):
     fig.tight_layout()
     fig.savefig(filename, dpi=200)
     print(f"[INFO] Saved average line chart to {filename}")
+
+
+if __name__ == "__main__":
+    import argparse
+    import json
+    import sys
+
+    parser = argparse.ArgumentParser(
+        description="Render FFT benchmark average line chart from JSON summary entries."
+    )
+    parser.add_argument(
+        "--output",
+        default="bench_avg.png",
+        help="Output PNG filename (default: bench_avg.png)",
+    )
+    parser.add_argument(
+        "--input",
+        default="-",
+        help="Input JSON file path, or '-' to read from stdin (default: -)",
+    )
+    args = parser.parse_args()
+
+    if args.input == "-":
+        raw = sys.stdin.read()
+    else:
+        with open(args.input, encoding="utf-8") as f:
+            raw = f.read()
+
+    entries = json.loads(raw)
+
+    class _JsonBenchEntry:
+        def __init__(self, item):
+            self.program = item["program"]
+            self.input_value = int(item["input_value"])
+            self._average = float(item["average"])
+
+        def summary(self):
+            return {"average": self._average}
+
+    save_average_line_chart([_JsonBenchEntry(e) for e in entries], filename=args.output)
