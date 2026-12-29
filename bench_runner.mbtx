@@ -1,0 +1,756 @@
+----
+import {
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/async/process",
+  "moonbitlang/core/async/stdio",
+  "moonbitlang/core/env",
+  "moonbitlang/core/json",
+  "moonbitlang/core/path",
+  "moonbitlang/core/string",
+}
+----
+
+///|
+priv struct Program {
+  name : String
+  workdir : @path.Path
+  build_cmd : Array[String]
+  exe_path : String
+}
+
+///|
+priv struct Summary {
+  runs : Int32
+  min : Double
+  max : Double
+  median : Double
+  average : Double
+}
+
+///|
+priv struct BenchResult {
+  program : String
+  input_value : Int32
+  times_ms : Array[Double]
+}
+
+///|
+fn BenchResult::summary(self : BenchResult) -> Summary? {
+  let n = self.times_ms.length()
+  if n == 0 {
+    return None
+  }
+  let sorted = self.times_ms.copy()
+  sorted.sort()
+  let mut sum = 0.0
+  for t in sorted {
+    sum = sum + t
+  }
+  let median = if n % 2 == 1 {
+    sorted[n / 2]
+  } else {
+    (sorted[n / 2 - 1] + sorted[n / 2]) / 2.0
+  }
+  Some({
+    runs: n,
+    min: sorted[0],
+    max: sorted[n - 1],
+    median,
+    average: sum / n.to_double(),
+  })
+}
+
+///|
+priv struct CliOptions {
+  no_build : Bool
+  no_plot : Bool
+  runs : Int32
+  inputs : Array[Int32]
+  verify : Bool
+  verify_per_run : Bool
+  verify_dir : String
+  verbose : Bool
+  show_help : Bool
+}
+
+///|
+priv struct CmdResult {
+  exit_code : Int32
+  stdout : String
+  stderr : String
+}
+
+///|
+async fn write_stderr(msg : String) -> Unit {
+  @stdio.stderr.text.write(msg)
+}
+
+///|
+fn usage_text() -> String {
+  let lines = [
+    "Usage: moon run bench_runner.mbtx -- [OPTIONS]", "", "Benchmark runner for Rust, MoonBit, Swift, and Go FFT implementations.",
+    "", "Options:", "  --no-build              Skip building the programs", "  --runs N                Number of runs per input (default: 10)",
+    "  --inputs i j k ...      Input sizes (log2 N, default: 18 20 22)", "  --verify                Enable MBT->file then Rust->verify step (disabled by default)",
+    "  --verify-per-run        Verify on every Rust timing run (slower)", "  --verify-dir PATH       Directory for verification files (default: .verify_out)",
+    "  --no-plot               Skip generating bench_avg.png chart", "  --verbose               Log every executed command",
+    "  -h, --help              Show this help message and exit",
+  ]
+  lines.join("\n")
+}
+
+///|
+async fn parse_int_arg(flag : String, raw : String) -> Int32 {
+  @string.parse_int(raw) catch {
+    _ => {
+      write_stderr("[ERROR] Invalid integer value for \{flag}: \{raw}\n")
+      @env.exit(2)
+    }
+  }
+}
+
+///|
+async fn parse_args(argv : Array[String]) -> CliOptions {
+  let mut no_build = false
+  let mut no_plot = false
+  let mut runs = 10
+  let mut inputs : Array[Int32] = [18, 20, 22]
+  let mut verify = false
+  let mut verify_per_run = false
+  let mut verify_dir = ".verify_out"
+  let mut verbose = false
+  let mut show_help = false
+
+  let mut i = 1
+  while i < argv.length() {
+    let arg = argv[i]
+    if arg == "-h" || arg == "--help" {
+      show_help = true
+      i = i + 1
+    } else if arg == "--no-build" {
+      no_build = true
+      i = i + 1
+    } else if arg == "--no-plot" {
+      no_plot = true
+      i = i + 1
+    } else if arg == "--verify" {
+      verify = true
+      i = i + 1
+    } else if arg == "--verify-per-run" {
+      verify_per_run = true
+      i = i + 1
+    } else if arg == "--verbose" {
+      verbose = true
+      i = i + 1
+    } else if arg == "--runs" {
+      if i + 1 >= argv.length() {
+        write_stderr("[ERROR] Missing value for --runs\n")
+        @env.exit(2)
+      }
+      runs = parse_int_arg("--runs", argv[i + 1])
+      i = i + 2
+    } else if arg.strip_prefix("--runs=") is Some(val) {
+      runs = parse_int_arg("--runs", val.to_owned())
+      i = i + 1
+    } else if arg == "--verify-dir" {
+      if i + 1 >= argv.length() {
+        write_stderr("[ERROR] Missing value for --verify-dir\n")
+        @env.exit(2)
+      }
+      verify_dir = argv[i + 1]
+      i = i + 2
+    } else if arg.strip_prefix("--verify-dir=") is Some(val) {
+      verify_dir = val.to_owned()
+      i = i + 1
+    } else if arg == "--inputs" {
+      let parsed_inputs : Array[Int32] = []
+      i = i + 1
+      while i < argv.length() && !argv[i].has_prefix("-") {
+        parsed_inputs.push(parse_int_arg("--inputs", argv[i]))
+        i = i + 1
+      }
+      inputs = parsed_inputs
+    } else if arg.strip_prefix("--inputs=") is Some(val) {
+      inputs = [parse_int_arg("--inputs", val.to_owned())]
+      i = i + 1
+    } else {
+      write_stderr("[ERROR] Unrecognized argument: \{arg}\n\n\{usage_text()}\n")
+      @env.exit(2)
+    }
+  }
+  {
+    no_build,
+    no_plot,
+    runs,
+    inputs,
+    verify,
+    verify_per_run,
+    verify_dir,
+    verbose,
+    show_help,
+  }
+}
+
+///|
+async fn find_repo_root() -> @path.Path {
+  let cwd = @path.Path(@env.current_dir().unwrap_or("."))
+  if @fs.exists((cwd / @path.Path("fft")).to_string()) {
+    return cwd.resolve()
+  }
+  let args = @env.args()
+  if args.length() > 0 {
+    let exe = args[0]
+    match exe.find("/_build/") {
+      Some(idx) => {
+        let candidate = @path.Path(exe[:idx].to_owned())
+        if @fs.exists((candidate / @path.Path("fft")).to_string()) {
+          return candidate.resolve()
+        }
+      }
+      None => ()
+    }
+  }
+  cwd.resolve()
+}
+
+///|
+async fn run_cmd(
+  cmd : Array[String],
+  cwd? : String,
+  verbose~ : Bool,
+) -> CmdResult {
+  if verbose {
+    let prefix = match cwd {
+      Some(dir) => "[CMD in \{dir}] "
+      None => "[CMD] "
+    }
+    let cmd_str = cmd.join(" ")
+    write_stderr("\{prefix}\{cmd_str}\n")
+  }
+  let prog = cmd[0]
+  let args : Array[String] = []
+  for i = 1; i < cmd.length(); i = i + 1 {
+    args.push(cmd[i])
+  }
+  let res = match cwd {
+    Some(dir) =>
+      @process.run(
+        prog,
+        args,
+        cwd=dir,
+        stdout=@process.Collect,
+        stderr=@process.Collect,
+        accepted_exit_code=_ => true,
+      )
+    None =>
+      @process.run(
+        prog,
+        args,
+        stdout=@process.Collect,
+        stderr=@process.Collect,
+        accepted_exit_code=_ => true,
+      )
+  }
+  {
+    exit_code: res.exit_code,
+    stdout: res.stdout_text(),
+    stderr: res.stderr_text(),
+  }
+}
+
+///|
+async fn ensure_built(program : Program, verbose~ : Bool) -> Unit {
+  let build_cmd_str = program.build_cmd.join(" ")
+  let proc = run_cmd(
+    program.build_cmd,
+    cwd=program.workdir.to_string(),
+    verbose~,
+  ) catch {
+    err => {
+      write_stderr(
+        "[ERROR] Failed to launch build for \{program.name}: \{err}\n",
+      )
+      write_stderr("Command: \{build_cmd_str}\n")
+      @env.exit(1)
+    }
+  }
+  if proc.exit_code != 0 {
+    write_stderr("[ERROR] Build failed for \{program.name}.\n")
+    write_stderr("Command: \{build_cmd_str}\n")
+    if !proc.stdout.is_empty() {
+      write_stderr("\{proc.stdout}\n")
+    }
+    if !proc.stderr.is_empty() {
+      write_stderr("\{proc.stderr}\n")
+    }
+    @env.exit(1)
+  }
+}
+
+///|
+fn is_ascii_space(c : Char) -> Bool {
+  c == ' ' || c == '\t' || c == '\n' || c == '\r'
+}
+
+///|
+fn is_ascii_digit(c : Char) -> Bool {
+  match c {
+    '0'..<='9' => true
+    _ => false
+  }
+}
+
+///|
+fn parse_time_ms(output : String) -> Double? {
+  let chars = output.to_lower().to_array()
+  let n = chars.length()
+  let prefix = "execution time:".to_array()
+  let plen = prefix.length()
+  let mut last_match : Double? = None
+  let mut i = 0
+  while i + plen <= n {
+    let mut matched = true
+    for j = 0; j < plen; j = j + 1 {
+      if chars[i + j] != prefix[j] {
+        matched = false
+        break
+      }
+    }
+    if matched {
+      let mut k = i + plen
+      while k < n && is_ascii_space(chars[k]) {
+        k = k + 1
+      }
+      let num_start = k
+      while k < n && is_ascii_digit(chars[k]) {
+        k = k + 1
+      }
+      if k > num_start {
+        if k + 1 < n && chars[k] == '.' && is_ascii_digit(chars[k + 1]) {
+          k = k + 1
+          while k < n && is_ascii_digit(chars[k]) {
+            k = k + 1
+          }
+        }
+        let num_end = k
+        while k < n && is_ascii_space(chars[k]) {
+          k = k + 1
+        }
+        if k + 1 < n && chars[k] == 'm' && chars[k + 1] == 's' {
+          let sb = StringBuilder()
+          for idx = num_start; idx < num_end; idx = idx + 1 {
+            sb.write_char(chars[idx])
+          }
+          let parsed : Double? = Some(@string.parse_double(sb.to_string())) catch {
+            _ => None
+          }
+          match parsed {
+            Some(v) => {
+              last_match = Some(v)
+              i = k + 2
+              continue
+            }
+            None => ()
+          }
+        }
+      }
+    }
+    i = i + 1
+  }
+  last_match
+}
+
+///|
+async fn run_once(
+  program : Program,
+  input_value : Int32,
+  verbose~ : Bool,
+  extra_arg? : String,
+) -> Double {
+  let cmd : Array[String] = [program.exe_path, input_value.to_string()]
+  match extra_arg {
+    Some(arg) => cmd.push(arg)
+    None => ()
+  }
+  let proc = run_cmd(cmd, cwd=program.workdir.to_string(), verbose~) catch {
+    err => {
+      write_stderr(
+        "[ERROR] Failed to run \{program.name} input=\{input_value}: \{err}\n",
+      )
+      @env.exit(2)
+    }
+  }
+  if proc.exit_code != 0 {
+    write_stderr(
+      "[ERROR] Run failed for \{program.name} input=\{input_value}\n",
+    )
+    if !proc.stdout.is_empty() {
+      write_stderr("\{proc.stdout}\n")
+    }
+    if !proc.stderr.is_empty() {
+      write_stderr("\{proc.stderr}\n")
+    }
+    @env.exit(2)
+  }
+  match parse_time_ms("\{proc.stdout}\n\{proc.stderr}") {
+    Some(t) => t
+    None => {
+      write_stderr(
+        "[ERROR] Could not parse execution time from output for \{program.name} input=\{input_value}\n",
+      )
+      println("Output:")
+      println(proc.stdout)
+      if !proc.stderr.is_empty() {
+        write_stderr("\{proc.stderr}\n")
+      }
+      @env.exit(3)
+    }
+  }
+}
+
+///|
+fn repeat_char(c : Char, count : Int32) -> String {
+  if count <= 0 {
+    return ""
+  }
+  let sb = StringBuilder()
+  for i = 0; i < count; i = i + 1 {
+    sb.write_char(c)
+  }
+  sb.to_string()
+}
+
+///|
+fn pad_left(s : String, width : Int32) -> String {
+  let pad = width - s.length()
+  if pad <= 0 {
+    s
+  } else {
+    "\{repeat_char(' ', pad)}\{s}"
+  }
+}
+
+///|
+fn pad_right(s : String, width : Int32) -> String {
+  let pad = width - s.length()
+  if pad <= 0 {
+    s
+  } else {
+    "\{s}\{repeat_char(' ', pad)}"
+  }
+}
+
+///|
+fn format_fixed_3(x : Double) -> String {
+  let neg = x < 0.0
+  let scaled = (x.abs() * 1000.0).round().to_int64()
+  let whole = scaled / 1000L
+  let frac = scaled % 1000L
+  let frac_str = if frac < 10L {
+    "00\{frac}"
+  } else if frac < 100L {
+    "0\{frac}"
+  } else {
+    "\{frac}"
+  }
+  let sign = if neg && scaled != 0L { "-" } else { "" }
+  "\{sign}\{whole}.\{frac_str}"
+}
+
+///|
+fn format_ms(x : Double) -> String {
+  "\{pad_left(format_fixed_3(x), 8)} ms"
+}
+
+///|
+fn print_table(results : Array[BenchResult]) -> Unit {
+  let eq_line = repeat_char('=', 90)
+  println("")
+  println(eq_line)
+  println("Benchmark Summary (execution time in ms)")
+  println(eq_line)
+  let header = [
+    pad_right("Program", 20),
+    pad_left("Input", 7),
+    pad_left("Runs", 6),
+    pad_left("Fastest", 12),
+    pad_left("Slowest", 12),
+    pad_left("Median", 12),
+    pad_left("Average", 12),
+  ].join(" ")
+  let dash_line = repeat_char('-', header.length())
+  println(header)
+  println(dash_line)
+
+  let mut last_input : Int32? = None
+  for r in results {
+    match r.summary() {
+      None => continue
+      Some(s) => {
+        match last_input {
+          Some(prev) if prev != r.input_value => println(dash_line)
+          _ => ()
+        }
+        let line = [
+          pad_right(r.program, 20),
+          pad_left(r.input_value.to_string(), 7),
+          pad_left(s.runs.to_string(), 6),
+          pad_left(format_ms(s.min), 12),
+          pad_left(format_ms(s.max), 12),
+          pad_left(format_ms(s.median), 12),
+          pad_left(format_ms(s.average), 12),
+        ].join(" ")
+        println(line)
+        last_input = Some(r.input_value)
+      }
+    }
+  }
+  println(eq_line)
+  println("")
+}
+
+///|
+async fn verify_once(
+  mbt : Program,
+  rust : Program,
+  input_value : Int32,
+  golden : String,
+  verbose~ : Bool,
+  tag~ : String = "",
+) -> Unit {
+  let proc1 = run_cmd(
+    [mbt.exe_path, input_value.to_string(), golden],
+    cwd=mbt.workdir.to_string(),
+    verbose~,
+  ) catch {
+    err => {
+      write_stderr(
+        "[ERROR] Verification: MBT failed to launch for input=\{input_value}: \{err}\n",
+      )
+      @env.exit(10)
+    }
+  }
+  if proc1.exit_code != 0 {
+    write_stderr("[ERROR] Verification: MBT failed for input=\{input_value}\n")
+    if !proc1.stdout.is_empty() {
+      write_stderr("\{proc1.stdout}\n")
+    }
+    if !proc1.stderr.is_empty() {
+      write_stderr("\{proc1.stderr}\n")
+    }
+    @env.exit(10)
+  }
+
+  let proc2 = run_cmd(
+    [rust.exe_path, input_value.to_string(), golden],
+    cwd=rust.workdir.to_string(),
+    verbose~,
+  ) catch {
+    err => {
+      write_stderr(
+        "[ERROR] Verification: Rust failed to launch for input=\{input_value} \{tag}: \{err}\n",
+      )
+      @env.exit(11)
+    }
+  }
+  if proc2.exit_code != 0 {
+    write_stderr(
+      "[ERROR] Verification: Rust failed (mismatch?) input=\{input_value} \{tag}\n",
+    )
+    if !proc2.stdout.is_empty() {
+      write_stderr("Rust output:\n\{proc2.stdout}\n")
+    }
+    if !proc2.stderr.is_empty() {
+      write_stderr("\{proc2.stderr}\n")
+    }
+    @env.exit(11)
+  }
+}
+
+///|
+async fn save_average_line_chart(
+  results : Array[BenchResult],
+  repo_root : @path.Path,
+  filename~ : String,
+  verbose~ : Bool,
+) -> Unit {
+  let items : Array[@json.Json] = []
+  for r in results {
+    match r.summary() {
+      Some(s) =>
+        items.push(
+          @json.Json::object({
+            "program": @json.Json::string(r.program),
+            "input_value": @json.Json::number(r.input_value.to_double()),
+            "average": @json.Json::number(s.average),
+          }),
+        )
+      None => ()
+    }
+  }
+  let payload = @json.Json::array(items).stringify()
+  let plot_script = (repo_root / @path.Path("bench_plot.py")).to_string()
+  let cmd_args = [plot_script, "--output", filename]
+  if verbose {
+    let cmd_str = cmd_args.join(" ")
+    write_stderr("[CMD] python3 \{cmd_str}\n")
+  }
+  let (in_pipe, writer) = @process.write_to_process() catch {
+    err => {
+      write_stderr(
+        "[WARN] Skipping chart generation: failed to create pipe for python3 (\{err}).\n",
+      )
+      return
+    }
+  }
+  defer in_pipe.close()
+  let mut exit_code = 0
+  let mut out_text = ""
+  let mut err_text = ""
+  @async.with_task_group(group => {
+    group.spawn_bg(() => {
+      defer writer.close()
+      writer.text.write(payload) catch {
+        _ => ()
+      }
+    })
+    let res = @process.run(
+      "python3",
+      cmd_args,
+      stdin=@process.Shared(in_pipe),
+      stdout=@process.Collect,
+      stderr=@process.Collect,
+      accepted_exit_code=_ => true,
+    )
+    exit_code = res.exit_code
+    out_text = res.stdout_text()
+    err_text = res.stderr_text()
+  }) catch {
+    err => {
+      write_stderr(
+        "[WARN] Skipping chart generation: failed to run python3 (\{err}).\n",
+      )
+      return
+    }
+  }
+  if !out_text.is_empty() {
+    @stdio.stdout.text.write(out_text)
+  }
+  if exit_code != 0 {
+    if err_text.contains("ModuleNotFoundError") &&
+      err_text.contains("matplotlib") {
+      write_stderr(
+        "[WARN] Skipping chart generation: matplotlib is not installed (install matplotlib to generate \{filename}).\n",
+      )
+    } else {
+      write_stderr(
+        "[ERROR] Chart generation failed (bench_plot.py exited with \{exit_code}).\n",
+      )
+      if !err_text.is_empty() {
+        write_stderr("\{err_text}\n")
+      }
+      @env.exit(4)
+    }
+  }
+}
+
+///|
+fn main {
+  let args = parse_args(@env.args())
+  if args.show_help {
+    println(usage_text())
+    return
+  }
+
+  let repo_root = find_repo_root()
+  let fft_dir = repo_root / @path.Path("fft")
+
+  let rust : Program = {
+    name: "rust",
+    workdir: fft_dir / @path.Path("rs"),
+    build_cmd: ["cargo", "build", "--release"],
+    exe_path: "target/release/main",
+  }
+  let mbt : Program = {
+    name: "moonbit",
+    workdir: fft_dir / @path.Path("mbt"),
+    build_cmd: ["moon", "build", "--target", "native", "--release"],
+    exe_path: "target/native/release/build/main/main.exe",
+  }
+  let swift : Program = {
+    name: "swift",
+    workdir: fft_dir / @path.Path("swift"),
+    build_cmd: ["swift", "build", "-c", "release"],
+    exe_path: ".build/release/main",
+  }
+  let go : Program = {
+    name: "go",
+    workdir: fft_dir / @path.Path("go"),
+    build_cmd: ["go", "build", "-o", "bin/main", "."],
+    exe_path: "bin/main",
+  }
+
+  let programs : Array[Program] = [rust, mbt, swift, go]
+
+  if !args.no_build {
+    for p in programs {
+      println("[BUILD] \{p.name} ...")
+      ensure_built(p, verbose=args.verbose)
+    }
+  }
+
+  let results : Array[BenchResult] = []
+
+  for n in args.inputs {
+    let mut golden_path : String? = None
+    if args.verify {
+      println("[VERIFY] input=\{n}")
+      let vd = @path.Path(args.verify_dir)
+      let out_dir = if vd.is_absolute() {
+        vd.normalize()
+      } else {
+        (repo_root / vd).normalize()
+      }
+      @fs.mkdir(out_dir.to_string(), recursive=true, allow_existing=true)
+      let golden = (out_dir / @path.Path("mbt_\{n}.txt")).to_string()
+      golden_path = Some(golden)
+      if !args.verify_per_run {
+        verify_once(mbt, rust, n, golden, verbose=args.verbose)
+      }
+    }
+
+    for p in programs {
+      println("[RUN] \{p.name} n=\{n}")
+      let times : Array[Double] = []
+      for i = 0; i < args.runs; i = i + 1 {
+        if args.verify && args.verify_per_run && p.name == "rust" {
+          match golden_path {
+            Some(golden) =>
+              verify_once(
+                mbt,
+                rust,
+                n,
+                golden,
+                verbose=args.verbose,
+                tag="(run #\{i + 1})",
+              )
+            None => ()
+          }
+        }
+        let t = run_once(p, n, verbose=args.verbose)
+        times.push(t)
+      }
+      results.push({ program: p.name, input_value: n, times_ms: times, })
+    }
+  }
+
+  print_table(results)
+  if !args.no_plot {
+    save_average_line_chart(
+      results,
+      repo_root,
+      filename="bench_avg.png",
+      verbose=args.verbose,
+    )
+  }
+}
