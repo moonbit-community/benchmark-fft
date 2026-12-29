@@ -170,6 +170,9 @@ async fn parse_args(argv : Array[String]) -> CliOptions {
         i = i + 1
       }
       inputs = parsed_inputs
+    } else if arg.strip_prefix("--inputs=") is Some(val) {
+      inputs = [parse_int_arg("--inputs", val.to_owned())]
+      i = i + 1
     } else {
       write_stderr("[ERROR] Unrecognized argument: \{arg}\n\n\{usage_text()}\n")
       @env.exit(2)
@@ -592,7 +595,14 @@ async fn save_average_line_chart(
     let cmd_str = cmd_args.join(" ")
     write_stderr("[CMD] python3 \{cmd_str}\n")
   }
-  let (in_pipe, writer) = @process.write_to_process()
+  let (in_pipe, writer) = @process.write_to_process() catch {
+    err => {
+      write_stderr(
+        "[WARN] Skipping chart generation: failed to create pipe for python3 (\{err}).\n",
+      )
+      return
+    }
+  }
   defer in_pipe.close()
   let mut exit_code = 0
   let mut out_text = ""
@@ -600,7 +610,9 @@ async fn save_average_line_chart(
   @async.with_task_group(group => {
     group.spawn_bg(() => {
       defer writer.close()
-      writer.text.write(payload)
+      writer.text.write(payload) catch {
+        _ => ()
+      }
     })
     let res = @process.run(
       "python3",
@@ -613,7 +625,14 @@ async fn save_average_line_chart(
     exit_code = res.exit_code
     out_text = res.stdout_text()
     err_text = res.stderr_text()
-  })
+  }) catch {
+    err => {
+      write_stderr(
+        "[WARN] Skipping chart generation: failed to run python3 (\{err}).\n",
+      )
+      return
+    }
+  }
   if !out_text.is_empty() {
     @stdio.stdout.text.write(out_text)
   }
@@ -686,7 +705,12 @@ fn main {
     let mut golden_path : String? = None
     if args.verify {
       println("[VERIFY] input=\{n}")
-      let out_dir = repo_root / @path.Path(args.verify_dir)
+      let vd = @path.Path(args.verify_dir)
+      let out_dir = if vd.is_absolute() {
+        vd.normalize()
+      } else {
+        (repo_root / vd).normalize()
+      }
       @fs.mkdir(out_dir.to_string(), recursive=true, allow_existing=true)
       let golden = (out_dir / @path.Path("mbt_\{n}.txt")).to_string()
       golden_path = Some(golden)
